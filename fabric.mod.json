@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "id": "mountain_rod",
+  "version": "${version}",
+  "name": "Mountain Rod",
+  "description": "Right-click with the Mountain Rod to gradually build a huge, realistic mountain with a summit lake and a flat village plateau.",
+  "authors": [],
+  "license": "MIT",
+  "environment": "*",
+  "entrypoints": {
+    "main": ["dev.mountainrod.MountainRodMod"]
+  },
+  "depends": {
+    "fabricloader": ">=0.19.5",
+    "minecraft": ">=26.4 <26.5",
+    "java": ">=25",
+    "fabric-api": "*"
+  }
+}
