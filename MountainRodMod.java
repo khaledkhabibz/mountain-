@@ -40,7 +40,7 @@ import java.util.stream.Stream;
 public class MountainRodMod implements ModInitializer {
     static final Logger LOG = LoggerFactory.getLogger("mountain_rod");
     static final String ROD_NAME = "Mountain Rod";
-    static final String VERSION = "1.3.0";
+    static final String VERSION = "1.4.0";
 
     static Task job;
     static int height = 1500, radius = 1500;

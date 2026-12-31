@@ -22,10 +22,14 @@ final class MountainJob extends Task {
     private static final BlockState STONE = Blocks.STONE.defaultBlockState();
     private static final BlockState ANDESITE = Blocks.ANDESITE.defaultBlockState();
     private static final BlockState TUFF = Blocks.TUFF.defaultBlockState();
+    private static final BlockState GRASS = Blocks.GRASS_BLOCK.defaultBlockState();
+    private static final BlockState DIRT = Blocks.DIRT.defaultBlockState();
     private static final BlockState GRAVEL = Blocks.GRAVEL.defaultBlockState();
+    private static final BlockState SAND = Blocks.SAND.defaultBlockState();
+    private static final BlockState SNOW = Blocks.SNOW_BLOCK.defaultBlockState();
     private static final BlockState DEEPSLATE = Blocks.DEEPSLATE.defaultBlockState();
-    /** indexed by TerrainShape.STONE, ANDESITE, TUFF, GRAVEL, DEEPSLATE */
-    private static final BlockState[] TOP = {STONE, ANDESITE, TUFF, GRAVEL, DEEPSLATE};
+    /** indexed by TerrainShape.GRASS, STONE, ANDESITE, TUFF, GRAVEL, SAND, SNOW, DEEPSLATE */
+    private static final BlockState[] TOP = {GRASS, STONE, ANDESITE, TUFF, GRAVEL, SAND, SNOW, DEEPSLATE};
 
     /** Everything at or above this fraction of the height is solid (peaks feel real). */
     /** fixed seed: the same mountain every time */
@@ -51,6 +55,7 @@ final class MountainJob extends Task {
     private final BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
     private int sinceCheck = 0;
     private long genNanos = 0, workNanos = 0;
+    private int trees = 0;
 
     MountainJob(ServerLevel level, UUID owner, int cx, int cz, int baseY, int H, int R, boolean solid, int budgetMs, UndoLog undo) {
         super(owner);
@@ -87,8 +92,8 @@ final class MountainJob extends Task {
         double p = Math.max(0.0001, progress());
         long etaSec = (long) (ms / 1000.0 / p - ms / 1000.0);
         long total = Math.max(1, genNanos + workNanos);
-        return String.format("%,.0f blocks/s, chunk loading = %d%% of build time, ETA about %d:%02d",
-            rate, genNanos * 100 / total, etaSec / 60, etaSec % 60);
+        return String.format("%,.0f blocks/s, chunk loading = %d%% of build time, %d trees, ETA about %d:%02d",
+            rate, genNanos * 100 / total, trees, etaSec / 60, etaSec % 60);
     }
 
     @Override
@@ -151,20 +156,44 @@ final class MountainJob extends Task {
         bottom = Math.max(bottom, minY);
         int top = Math.min(topY, maxY);
 
-        int code = shape.material(x, z, h, slope);
+        int code = shape.material(x, z, h, slope, ridgeTop);
         BlockState topS = TOP[code];
+        BlockState fillS = code == TerrainShape.GRASS ? DIRT
+            : code == TerrainShape.SNOW ? STONE
+            : code == TerrainShape.SAND ? GRAVEL
+            : topS;
 
         if (undo != null) undo.column(level, x, z, bottom, top);
 
         for (int y = bottom; y <= top; y++) {
             BlockState st;
             if (y == topY) st = topS;
-            else if (y >= topY - 2) st = topS == GRAVEL ? STONE : topS;
+            else if (y >= topY - 3) st = fillS;
             else st = bodyBlock(x, y, z);
             pos.set(x, y, z);
             Compat.set(level, pos, st, nearOwner);
             placed++;
         }
+
+        // pine trees (kept 3 blocks inside the chunk so a tree never touches a neighbouring chunk)
+        if (code == TerrainShape.GRASS && lx >= 3 && lx <= 12 && lz >= 3 && lz <= 12 && topY < maxY - 20
+            && shape.tree(x, z, h, slope)) {
+            int th = PineShape.heightFor(x, z);
+            if (undo != null) undo.tree(x, topY + 1, z, th);
+            placePine(x, topY + 1, z, th);
+            trees++;
+        }
+    }
+
+    private void placePine(int x, int y, int z, int h) {
+        final BlockPos.MutableBlockPos p = new BlockPos.MutableBlockPos();
+        PineShape.shape(x, y, z, h, (px, py, pz, log) -> {
+            p.set(px, py, pz);
+            if (Compat.isAir(level, p)) {
+                Compat.set(level, p, log ? Compat.SPRUCE_LOG : Compat.SPRUCE_LEAVES, nearOwner);
+                placed++;
+            }
+        });
     }
 
     private static BlockState bodyBlock(int x, int y, int z) {
@@ -189,7 +218,7 @@ final class MountainJob extends Task {
 
     @Override
     String finishMessage() {
-        return "Done! " + String.format("%,d", placed) + " blocks. Teleported you to the summit platform. /mountain undo removes it.";
+        return "Done! " + String.format("%,d", placed) + " blocks, " + trees + " trees. Teleported you to the flat build area. /mountain undo removes it.";
     }
 
     @Override
