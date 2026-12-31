@@ -7,52 +7,61 @@ import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.UUID;
 
 /**
- * Builds the mountain a few columns per tick (time-budgeted) so the server never freezes.
- * Work order: chunk by chunk, from the centre outwards.
+ * Builds the mountain a few columns per tick (time-budgeted). Work order: chunk by chunk, centre outwards.
+ * Hollow shell on the slopes, solid in the top part. Every original block is logged for /mountain undo.
  */
-final class MountainJob {
+final class MountainJob extends Task {
     private static final BlockState STONE = Blocks.STONE.defaultBlockState();
     private static final BlockState ANDESITE = Blocks.ANDESITE.defaultBlockState();
     private static final BlockState TUFF = Blocks.TUFF.defaultBlockState();
     private static final BlockState GRASS = Blocks.GRASS_BLOCK.defaultBlockState();
     private static final BlockState DIRT = Blocks.DIRT.defaultBlockState();
-    private static final BlockState COARSE = Blocks.COARSE_DIRT.defaultBlockState();
     private static final BlockState GRAVEL = Blocks.GRAVEL.defaultBlockState();
     private static final BlockState SAND = Blocks.SAND.defaultBlockState();
     private static final BlockState SNOW = Blocks.SNOW_BLOCK.defaultBlockState();
     private static final BlockState WATER = Blocks.WATER.defaultBlockState();
+    /** indexed by TerrainShape.GRASS, STONE, ANDESITE, TUFF, GRAVEL, SAND, SNOW */
+    private static final BlockState[] TOP = {GRASS, STONE, ANDESITE, TUFF, GRAVEL, SAND, SNOW};
+
+    /** Everything at or above this fraction of the height is solid (peaks feel real). */
+    static final double SUMMIT_SOLID = 0.94;
+    private static final int SHELL = 6;
+    private static final int NEAR_CHUNKS = 14;
 
     final ServerLevel level;
-    final UUID owner;
     final TerrainShape shape;
     final int baseY;
     final boolean solid;
     final int budgetMs;
-    private final int shell = 10;
+    final UndoLog undo;
 
     private final int[] chunkX, chunkZ;
     private int chunkIdx = 0;
     private int col = 0;
     private boolean gridReady = false;
+    private boolean nearOwner = true;
+    private int ownerCx = Integer.MIN_VALUE, ownerCz = Integer.MIN_VALUE;
     private final int[][] grid = new int[18][18];
     private final BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
-
-    long placed = 0;
-    final long startMillis = System.currentTimeMillis();
     private int sinceCheck = 0;
+    private long genNanos = 0, workNanos = 0;
+    private int trees = 0;
 
-    MountainJob(ServerLevel level, UUID owner, int cx, int cz, int baseY, int H, int R, boolean solid, int budgetMs) {
+    MountainJob(ServerLevel level, UUID owner, int cx, int cz, int baseY, int H, int R, boolean solid, int budgetMs, UndoLog undo) {
+        super(owner);
         this.level = level;
-        this.owner = owner;
         this.baseY = baseY;
         this.solid = solid;
         this.budgetMs = budgetMs;
+        this.undo = undo;
         this.shape = new TerrainShape(System.nanoTime(), cx, cz, H, R);
 
         List<int[]> list = new ArrayList<>();
@@ -71,17 +80,35 @@ final class MountainJob {
     }
 
     int totalChunks() { return chunkX.length; }
-    double progress() { return chunkX.length == 0 ? 1.0 : (chunkIdx + col / 256.0) / chunkX.length; }
+    @Override double progress() { return chunkX.length == 0 ? 1.0 : (chunkIdx + col / 256.0) / chunkX.length; }
+    @Override String name() { return "Mountain"; }
 
-    /** @return true when finished */
-    boolean tick(MinecraftServer server) {
-        long deadline = System.nanoTime() + budgetMs * 1_000_000L;
+    @Override
+    String details() {
+        long ms = Math.max(1, System.currentTimeMillis() - startMillis);
+        double rate = placed * 1000.0 / ms;
+        double p = Math.max(0.0001, progress());
+        long etaSec = (long) (ms / 1000.0 / p - ms / 1000.0);
+        long total = Math.max(1, genNanos + workNanos);
+        return String.format("%,.0f blocks/s, chunk loading = %d%% of build time, %d trees, ETA about %d:%02d",
+            rate, genNanos * 100 / total, trees, etaSec / 60, etaSec % 60);
+    }
+
+    @Override
+    boolean tick(MinecraftServer server) throws IOException {
+        long t0 = System.nanoTime();
+        long deadline = t0 + budgetMs * 1_000_000L;
+        boolean done = false;
         while (System.nanoTime() < deadline) {
-            if (chunkIdx >= chunkX.length) return true;
+            if (chunkIdx >= chunkX.length) { done = true; break; }
             int cx = chunkX[chunkIdx], cz = chunkZ[chunkIdx];
             if (!gridReady) {
+                long g0 = System.nanoTime();
                 Compat.loadChunk(level, cx, cz);
+                genNanos += System.nanoTime() - g0;
                 computeGrid(cx, cz);
+                nearOwner = ownerCx == Integer.MIN_VALUE
+                    || Math.max(Math.abs(cx - ownerCx), Math.abs(cz - ownerCz)) <= NEAR_CHUNKS;
                 gridReady = true;
                 col = 0;
                 continue;
@@ -89,10 +116,12 @@ final class MountainJob {
             if (col >= 256) { chunkIdx++; gridReady = false; continue; }
             int lx = col & 15, lz = col >> 4;
             col++;
-            processColumn(cx * 16 + lx, cz * 16 + lz, lx + 1, lz + 1);
+            processColumn(cx * 16 + lx, cz * 16 + lz, lx, lz);
         }
+        workNanos += System.nanoTime() - t0;
+        if (undo != null) undo.flush();
         if (++sinceCheck >= 10) { sinceCheck = 0; rescueOwner(server); }
-        return false;
+        return done;
     }
 
     private void computeGrid(int cx, int cz) {
@@ -101,7 +130,8 @@ final class MountainJob {
                 grid[i][j] = shape.height(cx * 16 + i - 1, cz * 16 + j - 1);
     }
 
-    private void processColumn(int x, int z, int gx, int gz) {
+    private void processColumn(int x, int z, int lx, int lz) throws IOException {
+        int gx = lx + 1, gz = lz + 1;
         int h = grid[gx][gz];
         if (h <= 0) return;
         int topY = baseY + h;
@@ -111,33 +141,31 @@ final class MountainJob {
         int hE = grid[gx + 1][gz], hW = grid[gx - 1][gz], hN = grid[gx][gz - 1], hS = grid[gx][gz + 1];
         int maxDrop = Math.max(0, Math.max(Math.max(h - hE, h - hW), Math.max(h - hN, h - hS)));
         double slope = Math.max(Math.max(Math.abs(h - hE), Math.abs(h - hW)), Math.max(Math.abs(h - hN), Math.abs(h - hS)));
+        boolean ridgeTop = h >= hE && h >= hW && h >= hN && h >= hS;
 
+        int minY = Compat.minY(level), maxY = Compat.maxY(level);
         int bottom = ground - 2;
-        if (!solid) bottom = Math.max(bottom, topY - Math.max(shell, maxDrop + 2));
-        bottom = Math.max(bottom, Compat.minY(level));
-        int top = Math.min(topY, Compat.maxY(level));
+        if (!solid) {
+            bottom = Math.max(bottom, topY - Math.max(SHELL, maxDrop + 2));
+            int solidFrom = baseY + (int) Math.ceil(shape.H * SUMMIT_SOLID);
+            if (topY >= solidFrom) bottom = Math.max(ground - 2, Math.min(bottom, solidFrom));
+        }
+        bottom = Math.max(bottom, minY);
+        int top = Math.min(topY, maxY);
 
         double dist = shape.dist(x, z);
-        double alt = (double) h / shape.H;
-        double p = shape.patch(x, z);
-        boolean underwater = dist < shape.rl && h < shape.waterLevel();
+        int wl = shape.waterAt(x, z);
+        boolean underwater = wl >= 0 && h < wl;
+        int code = shape.topMaterial(h, slope, dist, shape.patch(x, z), underwater, ridgeTop);
+        BlockState topS = TOP[code];
+        BlockState fillS = code == TerrainShape.GRASS ? DIRT
+            : code == TerrainShape.SNOW ? STONE
+            : code == TerrainShape.SAND ? GRAVEL
+            : topS;
 
-        BlockState topS, fillS;
-        if (underwater) { topS = p > 0.2 ? SAND : GRAVEL; fillS = GRAVEL; }
-        else if (dist <= shape.rp && slope <= 3) { topS = GRASS; fillS = DIRT; }
-        else if (alt < 0.32) {
-            if (slope < 2.4) { topS = p < -0.3 ? COARSE : GRASS; fillS = DIRT; }
-            else { topS = STONE; fillS = STONE; }
-        } else if (alt < 0.55) {
-            if (slope < 1.8) { topS = p > 0.05 ? GRASS : COARSE; fillS = DIRT; }
-            else { topS = p > 0.2 ? ANDESITE : STONE; fillS = STONE; }
-        } else if (alt < 0.72) {
-            if (slope < 1.2) { topS = GRAVEL; fillS = STONE; }
-            else { topS = p > 0.25 ? ANDESITE : (p < -0.25 ? TUFF : STONE); fillS = STONE; }
-        } else {
-            if (slope < 2.6) { topS = SNOW; fillS = STONE; }
-            else { topS = p > 0.3 ? ANDESITE : STONE; fillS = STONE; }
-        }
+        int waterY = underwater ? Math.min(baseY + wl, maxY) : top;
+        int writeTop = Math.max(top, waterY);
+        if (undo != null) undo.column(level, x, z, bottom, writeTop);
 
         for (int y = bottom; y <= top; y++) {
             BlockState s;
@@ -145,18 +173,34 @@ final class MountainJob {
             else if (y >= topY - 3) s = fillS;
             else s = bodyBlock(x, y, z);
             pos.set(x, y, z);
-            Compat.set(level, pos, s);
+            Compat.set(level, pos, s, nearOwner);
+            placed++;
+        }
+        for (int y = top + 1; y <= waterY; y++) {
+            pos.set(x, y, z);
+            Compat.set(level, pos, WATER, nearOwner);
             placed++;
         }
 
-        if (underwater) {
-            int water = Math.min(baseY + shape.waterLevel(), Compat.maxY(level));
-            for (int y = topY + 1; y <= water; y++) {
-                pos.set(x, y, z);
-                Compat.set(level, pos, WATER);
+        // pine trees (kept 3 blocks inside the chunk so a tree never touches a neighbouring chunk)
+        if (code == TerrainShape.GRASS && lx >= 3 && lx <= 12 && lz >= 3 && lz <= 12 && topY < maxY - 20
+            && shape.tree(x, z, h, slope, dist, underwater)) {
+            int th = PineShape.heightFor(x, z);
+            if (undo != null) undo.tree(x, topY + 1, z, th);
+            placePine(x, topY + 1, z, th);
+            trees++;
+        }
+    }
+
+    private void placePine(int x, int y, int z, int h) {
+        final BlockPos.MutableBlockPos p = new BlockPos.MutableBlockPos();
+        PineShape.shape(x, y, z, h, (px, py, pz, log) -> {
+            p.set(px, py, pz);
+            if (Compat.isAir(level, p)) {
+                Compat.set(level, p, log ? Compat.SPRUCE_LOG : Compat.SPRUCE_LEAVES, nearOwner);
                 placed++;
             }
-        }
+        });
     }
 
     private static BlockState bodyBlock(int x, int y, int z) {
@@ -169,14 +213,23 @@ final class MountainJob {
         ServerPlayer player = server.getPlayerList().getPlayer(owner);
         if (player == null || !Compat.inLevel(player, level)) return;
         BlockPos feet = player.blockPosition();
+        ownerCx = feet.getX() >> 4;
+        ownerCz = feet.getZ() >> 4;
         if (Compat.isSolidish(level, feet) || Compat.isSolidish(level, feet.above())) {
             int y = Compat.surfaceFree(level, feet.getX(), feet.getZ());
             Compat.teleport(player, feet.getX() + 0.5, y, feet.getZ() + 0.5);
         }
     }
 
-    /** Summit viewpoint next to the lake (on the village plateau). */
-    double[] summitSpot() {
+    @Override void close() { if (undo != null) undo.close(); }
+
+    @Override
+    String finishMessage() {
+        return "Done! " + String.format("%,d", placed) + " blocks, " + trees + " trees. Teleported you to the summit. /mountain undo removes it.";
+    }
+
+    @Override
+    double[] finishSpot() {
         return new double[]{shape.cx + shape.rl + 8.5, baseY + shape.H + 1, shape.cz + 0.5};
     }
 }

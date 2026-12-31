@@ -21,13 +21,19 @@ import net.minecraft.world.item.Items;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.stream.Stream;
+
 /**
  * Mountain Rod
  *   /mountain rod            -> gives a renamed Blaze Rod ("Mountain Rod"); right-click a block to start
  *   /mountain start          -> same thing, centred on you
+ *   /mountain undo           -> restores the terrain the last mountain replaced
  *   /mountain size small|medium|large|huge
- *   /mountain solid on|off   -> fill the inside (very slow) or hollow shell (default)
- *   /mountain speed slow|normal|fast
+ *   /mountain solid on|off   -> fill the whole inside (very slow) or hollow shell + solid summit (default)
+ *   /mountain speed slow|normal|fast|max
  *   /mountain status | cancel
  * Only literal sub-commands are used on purpose (no Brigadier argument types).
  */
@@ -35,10 +41,10 @@ public class MountainRodMod implements ModInitializer {
     static final Logger LOG = LoggerFactory.getLogger("mountain_rod");
     static final String ROD_NAME = "Mountain Rod";
 
-    static MountainJob job;
-    static int height = 1000, radius = 1100;
+    static Task job;
+    static int height = 1500, radius = 1500;
     static boolean solid = false;
-    static int budgetMs = 25;
+    static int budgetMs = 150;
     private static int tickCount = 0;
 
     @Override
@@ -47,6 +53,7 @@ public class MountainRodMod implements ModInitializer {
             dispatcher.register(Commands.literal("mountain")
                 .then(Commands.literal("rod").executes(c -> giveRod(c.getSource())))
                 .then(Commands.literal("start").executes(c -> startFromCommand(c.getSource())))
+                .then(Commands.literal("undo").executes(c -> undo(c.getSource())))
                 .then(Commands.literal("cancel").executes(c -> cancel(c.getSource())))
                 .then(Commands.literal("status").executes(c -> status(c.getSource())))
                 .then(Commands.literal("size")
@@ -59,8 +66,9 @@ public class MountainRodMod implements ModInitializer {
                     .then(Commands.literal("off").executes(c -> solid(c.getSource(), false))))
                 .then(Commands.literal("speed")
                     .then(Commands.literal("slow").executes(c -> speed(c.getSource(), 12, "slow")))
-                    .then(Commands.literal("normal").executes(c -> speed(c.getSource(), 25, "normal")))
-                    .then(Commands.literal("fast").executes(c -> speed(c.getSource(), 42, "fast"))))
+                    .then(Commands.literal("normal").executes(c -> speed(c.getSource(), 30, "normal")))
+                    .then(Commands.literal("fast").executes(c -> speed(c.getSource(), 80, "fast")))
+                    .then(Commands.literal("max").executes(c -> speed(c.getSource(), 150, "max"))))
             ));
 
         UseBlockCallback.EVENT.register((player, level, hand, hit) -> {
@@ -70,57 +78,91 @@ public class MountainRodMod implements ModInitializer {
             if (!stack.is(Items.BLAZE_ROD) || !stack.getHoverName().getString().equals(ROD_NAME)) return InteractionResult.PASS;
             BlockPos clicked = hit.getBlockPos();
             String err = startJob(serverLevel, sp, clicked.getX(), clicked.getZ(), clicked.getY());
-            Compat.chat(sp, err != null ? "[Mountain] " + err : "[Mountain] Started! Use /mountain status or /mountain cancel.");
+            if (err != null) Compat.chat(sp, "[Mountain] " + err);
             return InteractionResult.SUCCESS;
         });
 
         ServerTickEvents.END_SERVER_TICK.register(MountainRodMod::onTick);
-        ServerLifecycleEvents.SERVER_STOPPING.register(s -> job = null);
+        ServerLifecycleEvents.SERVER_STOPPING.register(s -> { if (job != null) job.close(); job = null; });
     }
 
     // ---------------------------------------------------------------- job control
 
+    private static Path undoDir(MinecraftServer server) throws IOException {
+        Path dir = Compat.worldDir(server).resolve("mountain_undo");
+        Files.createDirectories(dir);
+        return dir;
+    }
+
+    /** highest-numbered undo file, or -1 */
+    private static int latestUndo(Path dir) throws IOException {
+        int best = -1;
+        try (Stream<Path> s = Files.list(dir)) {
+            for (Path p : (Iterable<Path>) s::iterator) {
+                String n = p.getFileName().toString();
+                if (n.startsWith("undo_") && n.endsWith(".bin.gz")) {
+                    try { best = Math.max(best, Integer.parseInt(n.substring(5, n.length() - 7))); } catch (NumberFormatException ignored) {}
+                }
+            }
+        }
+        return best;
+    }
+
+    private static Path undoFile(Path dir, int n) { return dir.resolve(String.format("undo_%04d.bin.gz", n)); }
+
     static String startJob(ServerLevel level, ServerPlayer player, int cx, int cz, int baseY) {
-        if (job != null) return "A mountain is already being built. /mountain cancel to stop it.";
+        if (job != null) return "Something is already running (" + job.name() + "). /mountain cancel to stop it.";
         int maxY = Compat.maxY(level);
         int H = height;
         if (baseY + H > maxY - 3) H = maxY - 3 - baseY;
         if (H < 80) return "Not enough world height here (max Y " + maxY + ", base Y " + baseY + ").";
-        job = new MountainJob(level, player.getUUID(), cx, cz, baseY, H, radius, solid, budgetMs);
-        LOG.info("Mountain started: centre {},{} base {} H {} R {} chunks {} solid {}", cx, cz, baseY, H, radius, job.totalChunks(), solid);
-        Compat.chat(player, "[Mountain] Height " + H + ", radius " + radius + ", " + job.totalChunks()
-            + " chunks, " + (solid ? "SOLID" : "hollow shell") + ". Stay in this world; you'll be lifted if buried.");
-        return null;
+        try {
+            MinecraftServer server = level.getServer();
+            Path dir = undoDir(server);
+            Path file = undoFile(dir, latestUndo(dir) + 1);
+            UndoLog log = new UndoLog(file, Compat.dimensionName(level));
+            MountainJob j = new MountainJob(level, player.getUUID(), cx, cz, baseY, H, radius, solid, budgetMs, log);
+            job = j;
+            LOG.info("Mountain started: centre {},{} base {} H {} R {} chunks {} solid {} undo {}", cx, cz, baseY, H, radius, j.totalChunks(), solid, file);
+            Compat.chat(player, "[Mountain] Height " + H + ", radius " + radius + ", " + j.totalChunks() + " chunks. "
+                + "Original terrain is being saved so /mountain undo works. Stay in this world; you'll be lifted if buried.");
+            return null;
+        } catch (IOException e) {
+            LOG.error("Could not create undo file", e);
+            return "Could not create the undo file (" + e + "). Nothing was started.";
+        }
     }
 
     static void onTick(MinecraftServer server) {
-        MountainJob j = job;
+        Task j = job;
         if (j == null) return;
         boolean done;
         try {
             done = j.tick(server);
         } catch (Throwable t) {
-            LOG.error("Mountain build failed", t);
+            LOG.error(j.name() + " failed", t);
+            j.close();
             job = null;
             ServerPlayer p = server.getPlayerList().getPlayer(j.owner);
-            if (p != null) Compat.chat(p, "[Mountain] ERROR: " + t + "  (see latest.log, send it to me)");
+            if (p != null) Compat.chat(p, "[Mountain] ERROR: " + t + "  (see logs/latest.log, send it to me). Try /mountain undo.");
             return;
         }
         ServerPlayer owner = server.getPlayerList().getPlayer(j.owner);
         if (done) {
+            j.close();
             job = null;
-            LOG.info("Mountain finished: {} blocks in {}s", j.placed, (System.currentTimeMillis() - j.startMillis) / 1000);
+            LOG.info("{} finished: {} blocks in {}s", j.name(), j.placed, (System.currentTimeMillis() - j.startMillis) / 1000);
             if (owner != null) {
-                double[] s = j.summitSpot();
-                Compat.teleport(owner, s[0], s[1], s[2]);
-                Compat.chat(owner, "[Mountain] Done! " + j.placed + " blocks. Teleported you to the summit lake plateau.");
+                double[] s = j.finishSpot();
+                if (s != null) Compat.teleport(owner, s[0], s[1], s[2]);
+                Compat.chat(owner, "[Mountain] " + j.finishMessage());
             }
             return;
         }
         if (owner != null && ++tickCount % 20 == 0) {
             long sec = (System.currentTimeMillis() - j.startMillis) / 1000;
-            Compat.actionBar(owner, String.format("Mountain %.1f%%  |  %,d blocks  |  %d:%02d",
-                j.progress() * 100, j.placed, sec / 60, sec % 60));
+            Compat.actionBar(owner, String.format("%s %.1f%%  |  %,d blocks  |  %d:%02d",
+                j.name(), j.progress() * 100, j.placed, sec / 60, sec % 60));
         }
     }
 
@@ -145,37 +187,57 @@ public class MountainRodMod implements ModInitializer {
         return Command.SINGLE_SUCCESS;
     }
 
+    private static int undo(CommandSourceStack src) {
+        ServerPlayer p = src.getPlayer();
+        if (p == null) { src.sendFailure(Component.literal("Players only.")); return 0; }
+        if (job != null) { src.sendFailure(Component.literal("Something is running. /mountain cancel first, then /mountain undo.")); return 0; }
+        try {
+            Path dir = undoDir(src.getServer());
+            int n = latestUndo(dir);
+            if (n < 0) { src.sendFailure(Component.literal("Nothing to undo.")); return 0; }
+            job = new UndoJob(src.getLevel(), p.getUUID(), undoFile(dir, n), budgetMs);
+            src.sendSuccess(() -> Component.literal("Undoing the last mountain... (/mountain status to watch, /mountain cancel to pause)"), true);
+            return Command.SINGLE_SUCCESS;
+        } catch (IOException e) {
+            LOG.error("undo failed to start", e);
+            src.sendFailure(Component.literal("Undo failed: " + e.getMessage()));
+            return 0;
+        }
+    }
+
     private static int cancel(CommandSourceStack src) {
-        if (job == null) { src.sendFailure(Component.literal("Nothing is being built.")); return 0; }
+        Task j = job;
+        if (j == null) { src.sendFailure(Component.literal("Nothing is running.")); return 0; }
+        j.close();
         job = null;
-        src.sendSuccess(() -> Component.literal("Cancelled. (Whatever was already built stays.)"), true);
+        src.sendSuccess(() -> Component.literal("Cancelled. Whatever was already done stays. /mountain undo can still restore a cancelled mountain."), true);
         return Command.SINGLE_SUCCESS;
     }
 
     private static int status(CommandSourceStack src) {
-        MountainJob j = job;
+        Task j = job;
         String msg = j == null
-            ? "Idle. Settings: height " + height + ", radius " + radius + ", " + (solid ? "solid" : "hollow") + ", budget " + budgetMs + "ms/tick."
-            : String.format("Building: %.1f%%, %,d blocks placed, %d chunks total.", j.progress() * 100, j.placed, j.totalChunks());
+            ? "Idle. Settings: height " + height + ", radius " + radius + ", " + (solid ? "fully solid" : "hollow + solid summit") + ", budget " + budgetMs + "ms/tick."
+            : String.format("%s: %.1f%%, %,d blocks. %s", j.name(), j.progress() * 100, j.placed, j.details());
         src.sendSuccess(() -> Component.literal(msg), false);
         return Command.SINGLE_SUCCESS;
     }
 
     private static int size(CommandSourceStack src, int h, int r, String name) {
         height = h; radius = r;
-        src.sendSuccess(() -> Component.literal("Size " + name + ": height " + h + ", radius " + r + ". Try 'small' first."), false);
+        src.sendSuccess(() -> Component.literal("Size " + name + ": height " + h + ", radius " + r + "."), false);
         return Command.SINGLE_SUCCESS;
     }
 
     private static int solid(CommandSourceStack src, boolean on) {
         solid = on;
-        src.sendSuccess(() -> Component.literal(on ? "Solid ON: inside is filled (MUCH slower)." : "Solid OFF: hollow shell (fast)."), false);
+        src.sendSuccess(() -> Component.literal(on ? "Fully solid ON: inside is filled (MUCH slower)." : "Fully solid OFF: hollow shell with a solid summit."), false);
         return Command.SINGLE_SUCCESS;
     }
 
     private static int speed(CommandSourceStack src, int ms, String name) {
         budgetMs = ms;
-        src.sendSuccess(() -> Component.literal("Speed " + name + " (" + ms + " ms of build work per tick)."), false);
+        src.sendSuccess(() -> Component.literal("Speed " + name + " (" + ms + " ms of work per tick; higher = faster build but laggier game)."), false);
         return Command.SINGLE_SUCCESS;
     }
 }

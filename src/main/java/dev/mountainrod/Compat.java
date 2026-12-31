@@ -2,20 +2,32 @@ package dev.mountainrod;
 
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
+import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.LeavesBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.levelgen.Heightmap;
+import net.minecraft.world.level.storage.LevelResource;
+
+import java.nio.file.Path;
 
 /**
  * Every Minecraft call that is likely to be renamed between versions lives HERE.
- * If the 26.4 compile fails, the fix is almost certainly a one-line change in this file.
+ * If a compile fails, the fix is almost certainly a one-line change in this file.
  */
 final class Compat {
     private Compat() {}
 
-    /** 2 = send to clients, 16 = no neighbour shape updates, 32 = no drops. (No neighbour notify = much faster.) */
-    static final int SET_FLAGS = 2 | 16 | 32;
+    /** 16 = no neighbour shape updates, 32 = no drops, 2 = tell clients. (No neighbour notify = much faster.) */
+    static final int FLAGS_QUIET = 16 | 32;
+    static final int FLAGS_CLIENTS = 2 | 16 | 32;
+
+    static final BlockState AIR = Blocks.AIR.defaultBlockState();
+    static final BlockState SPRUCE_LOG = Blocks.SPRUCE_LOG.defaultBlockState();
+    static final BlockState SPRUCE_LEAVES = Blocks.SPRUCE_LEAVES.defaultBlockState().setValue(LeavesBlock.PERSISTENT, Boolean.TRUE);
 
     static void loadChunk(ServerLevel level, int chunkX, int chunkZ) {
         level.getChunk(chunkX, chunkZ); // loads / generates the chunk synchronously
@@ -36,8 +48,33 @@ final class Compat {
     /** Highest placeable Y (inclusive). */
     static int maxY(ServerLevel level) { return level.getMaxY(); }
 
-    static void set(ServerLevel level, BlockPos pos, BlockState state) {
-        level.setBlock(pos, state, SET_FLAGS);
+    static void set(ServerLevel level, BlockPos pos, BlockState state, boolean tellClients) {
+        level.setBlock(pos, state, tellClients ? FLAGS_CLIENTS : FLAGS_QUIET);
+    }
+
+    static boolean isAir(ServerLevel level, BlockPos pos) {
+        return level.getBlockState(pos).isAir();
+    }
+
+    static boolean isPine(ServerLevel level, BlockPos pos) {
+        BlockState s = level.getBlockState(pos);
+        return s.is(Blocks.SPRUCE_LOG) || s.is(Blocks.SPRUCE_LEAVES);
+    }
+
+    static int stateId(ServerLevel level, BlockPos pos) {
+        return Block.getId(level.getBlockState(pos));
+    }
+
+    static BlockState stateById(int id) {
+        return Block.stateById(id);
+    }
+
+    static Path worldDir(MinecraftServer server) {
+        return server.getWorldPath(LevelResource.ROOT);
+    }
+
+    static String dimensionName(ServerLevel level) {
+        return level.dimension().toString();
     }
 
     static void actionBar(ServerPlayer player, String text) {

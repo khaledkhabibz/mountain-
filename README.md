@@ -1,23 +1,25 @@
-# Mountain Rod (Fabric, Minecraft 26.4)
+# Mountain Rod 1.1 (Fabric, Minecraft 26.4)
 
-Right-click with the **Mountain Rod** and a huge mountain grows around that spot a little every tick,
-so the game keeps running. Summit = flat grassy plateau (village space) + crater lake with a small island.
+Right-click with the **Mountain Rod** and a huge, Alps-style mountain grows around that spot, a bit every tick.
+Summit = big flat grassy plateau (village space) + crater lake with an island. Slopes: pine forests, gullies,
+side peaks, mountain lakes, rock and snow. Hollow shell on the slopes, solid in the top ~6%.
 
 ## Commands
-- `/mountain size small|medium|large|huge`  (small 300 tall, medium 600, large 1000, huge 1500) -- TEST WITH SMALL FIRST
-- `/mountain rod`      gives a Blaze Rod named "Mountain Rod"; right-click a block to start there
+- `/mountain size small|medium|large|huge`  (300 / 600 / 1000 / 1500 tall; default huge 1500 x radius 1500)
+- `/mountain rod`      gives a Blaze Rod named "Mountain Rod"; right-click a block to start there (that block = base level)
 - `/mountain start`    start centred on you instead
-- `/mountain status` / `/mountain cancel`
-- `/mountain solid on|off`  off (default) = hollow shell, fast. on = filled inside, MUCH slower
-- `/mountain speed slow|normal|fast`  how many ms of building per tick (25 default)
+- `/mountain undo`     restores the terrain the LAST mountain replaced (original blocks are saved in <world>/mountain_undo/)
+- `/mountain status`   progress, blocks/second, how much time is chunk loading, ETA
+- `/mountain cancel`   stop (a cancelled mountain can still be undone)
+- `/mountain speed slow|normal|fast|max`   work per tick, default max (150 ms: the game will lag while building)
+- `/mountain solid on|off`  on = fill the entire inside (extremely slow)
 
-The base level is the block you click (or stand on). Needs your tall-world mod (height is clamped to the world's max Y).
-While it builds, if you get buried you're lifted to the surface; at the end you're teleported to the summit.
+## IMPORTANT for speed
+Most of the time is Minecraft GENERATING the chunks under the mountain. Pre-generate the area first
+(e.g. the Chunky mod: centre on the spot you will click, radius ~1600 blocks), then the mountain builds much faster.
+`/mountain status` shows how much time goes to chunk loading.
 
-## Build
-Easiest: generate a blank 26.4 Fabric project at https://fabricmc.net/develop , then copy this project's
-`src/main/java/dev/mountainrod/*` into it, replace its `fabric.mod.json` with ours, and run `gradlew build`.
-Or use this folder directly (needs Gradle 9.8 + JDK 25): `gradle wrapper` then `gradlew build`.
-Jar ends up in `build/libs/` (use the one WITHOUT -sources).
-
-If compile fails, send me the errors. Version-sensitive calls are all in `Compat.java`.
+## Undo notes
+Undo restores blocks only, not chest contents or other stored data on replaced blocks.
+Run it in the same dimension. Each new mountain adds a new undo file; `/mountain undo` always undoes the newest one.
+Back up your world before the first big build anyway.
