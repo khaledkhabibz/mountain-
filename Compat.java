@@ -33,6 +33,16 @@ final class Compat {
         level.getChunk(chunkX, chunkZ); // loads / generates the chunk synchronously
     }
 
+    /** Ask the server to keep (and therefore generate, on its worker threads) this chunk. Must be undone with false. */
+    static void forceChunk(ServerLevel level, int chunkX, int chunkZ, boolean forced) {
+        level.setChunkForced(chunkX, chunkZ, forced);
+    }
+
+    /** True if the chunk is already fully loaded (never blocks). */
+    static boolean chunkReady(ServerLevel level, int chunkX, int chunkZ) {
+        return level.hasChunk(chunkX, chunkZ);
+    }
+
     /** Y of the highest solid block in the original terrain (ignores water). */
     static int groundTop(ServerLevel level, int x, int z) {
         return level.getHeight(Heightmap.Types.OCEAN_FLOOR_WG, x, z) - 1;

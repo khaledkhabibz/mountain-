@@ -16,7 +16,12 @@ No lakes. The shape is the same every time (fixed seed, relative to where you cl
 - `/mountain speed slow|normal|fast|max`   work per tick, default max (150 ms: the game will lag while building)
 - `/mountain solid on|off`  on = fill the entire inside (extremely slow)
 
-## IMPORTANT for speed
+## Speed (1.5)
+The mod now requests the next 64 chunks ahead of time, so the server generates them on its background threads while the main thread builds.
+It temporarily force-loads those chunks and releases them as it goes. If the game ever crashes mid-build, run `/forceload remove all`.
+`/mountain status` shows how often it had to wait for chunk generation. Pre-generating with Chunky still helps.
+
+## IMPORTANT for speed (older note)
 Most of the time is Minecraft GENERATING the chunks under the mountain. Pre-generate the area first
 (e.g. the Chunky mod: centre on the spot you will click, radius ~1600 blocks), then the mountain builds much faster.
 `/mountain status` shows how much time goes to chunk loading.

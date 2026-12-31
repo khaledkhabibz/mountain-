@@ -37,6 +37,9 @@ final class MountainJob extends Task {
     static final double SUMMIT_SOLID = 0.94;
     private static final int SHELL = 6;
     private static final int NEAR_CHUNKS = 14;
+    /** chunks requested ahead so the server generates them on its worker threads while we build */
+    private static final int LOOKAHEAD = 64;
+    private static final int MAX_WAIT_TICKS = 400;
 
     final ServerLevel level;
     final TerrainShape shape;
@@ -56,6 +59,10 @@ final class MountainJob extends Task {
     private int sinceCheck = 0;
     private long genNanos = 0, workNanos = 0;
     private int trees = 0;
+    private int forcedUpTo = 0;
+    private int waitTicks = 0;
+    private int stalledTicks = 0;
+    private long ticksRun = 0;
 
     MountainJob(ServerLevel level, UUID owner, int cx, int cz, int baseY, int H, int R, boolean solid, int budgetMs, UndoLog undo) {
         super(owner);
@@ -92,19 +99,28 @@ final class MountainJob extends Task {
         double p = Math.max(0.0001, progress());
         long etaSec = (long) (ms / 1000.0 / p - ms / 1000.0);
         long total = Math.max(1, genNanos + workNanos);
-        return String.format("%,.0f blocks/s, chunk loading = %d%% of build time, %d trees, ETA about %d:%02d",
-            rate, genNanos * 100 / total, trees, etaSec / 60, etaSec % 60);
+        return String.format("%,.0f blocks/s, waiting for chunk generation %d%% of ticks, %d trees, ETA about %d:%02d",
+            rate, stalledTicks * 100L / Math.max(1, ticksRun), trees, etaSec / 60, etaSec % 60);
     }
 
     @Override
     boolean tick(MinecraftServer server) throws IOException {
+        ticksRun++;
         long t0 = System.nanoTime();
         long deadline = t0 + budgetMs * 1_000_000L;
         boolean done = false;
+        // keep a window of chunks requested ahead: the server generates them in parallel in the background
+        int want = Math.min(chunkX.length, chunkIdx + LOOKAHEAD);
+        while (forcedUpTo < want) { Compat.forceChunk(level, chunkX[forcedUpTo], chunkZ[forcedUpTo], true); forcedUpTo++; }
         while (System.nanoTime() < deadline) {
             if (chunkIdx >= chunkX.length) { done = true; break; }
             int cx = chunkX[chunkIdx], cz = chunkZ[chunkIdx];
             if (!gridReady) {
+                if (!Compat.chunkReady(level, cx, cz) && waitTicks < MAX_WAIT_TICKS) {
+                    waitTicks++; stalledTicks++;
+                    break; // not generated yet: give the tick back to the game and check again next tick
+                }
+                waitTicks = 0;
                 long g0 = System.nanoTime();
                 Compat.loadChunk(level, cx, cz);
                 genNanos += System.nanoTime() - g0;
@@ -115,7 +131,7 @@ final class MountainJob extends Task {
                 col = 0;
                 continue;
             }
-            if (col >= 256) { chunkIdx++; gridReady = false; continue; }
+            if (col >= 256) { Compat.forceChunk(level, cx, cz, false); chunkIdx++; gridReady = false; continue; }
             int lx = col & 15, lz = col >> 4;
             col++;
             processColumn(cx * 16 + lx, cz * 16 + lz, lx, lz);
@@ -214,7 +230,13 @@ final class MountainJob extends Task {
         }
     }
 
-    @Override void close() { if (undo != null) undo.close(); }
+    @Override
+    void close() {
+        // release every chunk we asked the server to keep loaded
+        for (int i = chunkIdx; i < forcedUpTo && i < chunkX.length; i++) Compat.forceChunk(level, chunkX[i], chunkZ[i], false);
+        forcedUpTo = chunkIdx;
+        if (undo != null) undo.close();
+    }
 
     @Override
     String finishMessage() {
