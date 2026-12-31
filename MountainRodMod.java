@@ -40,6 +40,7 @@ import java.util.stream.Stream;
 public class MountainRodMod implements ModInitializer {
     static final Logger LOG = LoggerFactory.getLogger("mountain_rod");
     static final String ROD_NAME = "Mountain Rod";
+    static final String VERSION = "1.3.0";
 
     static Task job;
     static int height = 1500, radius = 1500;
@@ -124,7 +125,7 @@ public class MountainRodMod implements ModInitializer {
             MountainJob j = new MountainJob(level, player.getUUID(), cx, cz, baseY, H, radius, solid, budgetMs, log);
             job = j;
             LOG.info("Mountain started: centre {},{} base {} H {} R {} chunks {} solid {} undo {}", cx, cz, baseY, H, radius, j.totalChunks(), solid, file);
-            Compat.chat(player, "[Mountain] Height " + H + ", radius " + radius + ", " + j.totalChunks() + " chunks. "
+            Compat.chat(player, "[Mountain " + VERSION + "] Height " + H + ", radius " + radius + ", " + j.totalChunks() + " chunks. "
                 + "Original terrain is being saved so /mountain undo works. Stay in this world; you'll be lifted if buried.");
             return null;
         } catch (IOException e) {
@@ -217,7 +218,7 @@ public class MountainRodMod implements ModInitializer {
     private static int status(CommandSourceStack src) {
         Task j = job;
         String msg = j == null
-            ? "Idle. Settings: height " + height + ", radius " + radius + ", " + (solid ? "fully solid" : "hollow + solid summit") + ", budget " + budgetMs + "ms/tick."
+            ? "Mountain Rod " + VERSION + ". Idle. Settings: height " + height + ", radius " + radius + ", " + (solid ? "fully solid" : "hollow shell + thick platform") + ", budget " + budgetMs + "ms/tick."
             : String.format("%s: %.1f%%, %,d blocks. %s", j.name(), j.progress() * 100, j.placed, j.details());
         src.sendSuccess(() -> Component.literal(msg), false);
         return Command.SINGLE_SUCCESS;

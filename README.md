@@ -1,10 +1,10 @@
-# Mountain Rod 1.2 (Fabric, Minecraft 26.4)
+# Mountain Rod 1.3 (Fabric, Minecraft 26.4)
 
-Right-click with the **Mountain Rod** and a huge, Alps-style mountain grows around that spot, a bit every tick.
-A rocky, pointed main peak with side peaks and ridges. Just below it, a high grassy basin (about 200 x 200 blocks,
-gently rolling) is your village plain, with an irregular natural lake and a sandy/gravel shore in its lowest spot.
-Slopes: pine forests, gullies, rocky tarns on benches, bare rock peaks with dark deepslate crags and only thin snow.
-Hollow shell on the slopes (thicker under the plains), solid in the top ~6%. When finished you are teleported to the plains.
+Right-click with the **Mountain Rod** and a huge, very wide, ALL-ROCK mountain grows around that spot, a bit every tick.
+Stone, andesite, tuff, gravel scree and dark deepslate crags in rock strata bands - no grass, trees or water, so biome
+colours can never change how it looks. Near the top is an irregular, flat, solid rock PLATFORM (about 250 blocks across
+at the huge size) for you to build on, with a horn peak and crags beside it.
+The shape is the same every time (fixed seed, relative to where you click). Check the version with `/mountain status`.
 
 ## Commands
 - `/mountain size small|medium|large|huge`  (300 / 600 / 1000 / 1500 tall; default huge 1500 x radius 1500)
