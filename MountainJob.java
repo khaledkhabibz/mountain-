@@ -38,7 +38,7 @@ final class MountainJob extends Task {
     private static final int SHELL = 6;
     private static final int NEAR_CHUNKS = 14;
     /** chunks requested ahead so the server generates them on its worker threads while we build */
-    private static final int LOOKAHEAD = 64;
+    private static final int LOOKAHEAD = 24;
     private static final int MAX_WAIT_TICKS = 400;
 
     final ServerLevel level;
@@ -61,17 +61,19 @@ final class MountainJob extends Task {
     private int trees = 0;
     private int forcedUpTo = 0;
     private int waitTicks = 0;
+    private int memPause = 0;
+    private long memPauseTotal = 0;
     private int stalledTicks = 0;
     private long ticksRun = 0;
 
-    MountainJob(ServerLevel level, UUID owner, int cx, int cz, int baseY, int H, int R, boolean solid, int budgetMs, UndoLog undo) {
+    MountainJob(ServerLevel level, UUID owner, int cx, int cz, int baseY, int H, int R, int style, boolean solid, int budgetMs, UndoLog undo) {
         super(owner);
         this.level = level;
         this.baseY = baseY;
         this.solid = solid;
         this.budgetMs = budgetMs;
         this.undo = undo;
-        this.shape = new TerrainShape(FIXED_SEED, cx, cz, H, R);
+        this.shape = new TerrainShape(FIXED_SEED, cx, cz, H, R, style);
 
         List<int[]> list = new ArrayList<>();
         int minCx = (cx - R) >> 4, maxCx = (cx + R) >> 4, minCz = (cz - R) >> 4, maxCz = (cz + R) >> 4;
@@ -99,13 +101,24 @@ final class MountainJob extends Task {
         double p = Math.max(0.0001, progress());
         long etaSec = (long) (ms / 1000.0 / p - ms / 1000.0);
         long total = Math.max(1, genNanos + workNanos);
-        return String.format("%,.0f blocks/s, waiting for chunk generation %d%% of ticks, %d trees, ETA about %d:%02d",
-            rate, stalledTicks * 100L / Math.max(1, ticksRun), trees, etaSec / 60, etaSec % 60);
+        Runtime rt = Runtime.getRuntime();
+        return String.format("%,.0f blocks/s, waiting for chunk generation %d%% of ticks, paused for memory %d%% of ticks, memory %d/%d MB, %d trees, ETA about %d:%02d",
+            rate, stalledTicks * 100L / Math.max(1, ticksRun), memPauseTotal * 100L / Math.max(1, ticksRun),
+            (rt.totalMemory() - rt.freeMemory()) >> 20, rt.maxMemory() >> 20, trees, etaSec / 60, etaSec % 60);
     }
 
     @Override
     boolean tick(MinecraftServer server) throws IOException {
         ticksRun++;
+        // memory guard: if the game is running out of memory, stop building and let it save/unload chunks
+        Runtime rt = Runtime.getRuntime();
+        long used = rt.totalMemory() - rt.freeMemory();
+        if (used > rt.maxMemory() * 0.80 && memPause < 2400) {
+            memPause++; memPauseTotal++;
+            if (memPause % 200 == 100) System.gc();
+            return false;
+        }
+        memPause = 0;
         long t0 = System.nanoTime();
         long deadline = t0 + budgetMs * 1_000_000L;
         boolean done = false;

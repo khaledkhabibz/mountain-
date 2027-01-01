@@ -32,6 +32,8 @@ import java.util.stream.Stream;
  *   /mountain start          -> same thing, centred on you
  *   /mountain undo           -> restores the terrain the last mountain replaced
  *   /mountain size small|medium|large|huge
+ *   /mountain style classic|rocky|chain|flanked
+ *   /mountain turbo on|off
  *   /mountain solid on|off   -> fill the whole inside (very slow) or hollow shell + solid summit (default)
  *   /mountain speed slow|normal|fast|max
  *   /mountain status | cancel
@@ -40,12 +42,36 @@ import java.util.stream.Stream;
 public class MountainRodMod implements ModInitializer {
     static final Logger LOG = LoggerFactory.getLogger("mountain_rod");
     static final String ROD_NAME = "Mountain Rod";
-    static final String VERSION = "1.5.0";
+    static final String VERSION = "1.7.0";
 
     static Task job;
     static int height = 1500, radius = 1500;
     static boolean solid = false;
+    static int style = TerrainShape.CLASSIC;
     static int budgetMs = 150;
+    static boolean turbo = true;           // "build mode": switch off game simulation and use more time per tick
+    static boolean turboActive = false;
+    static final int TURBO_MS = 400;
+
+    /** Game rules are named differently in different versions, so both spellings are tried (the wrong one is ignored). */
+    static void turboOn(MinecraftServer server) {
+        if (!turbo || turboActive) return;
+        turboActive = true;
+        for (String r : new String[]{"doMobSpawning false", "spawn_mobs false", "randomTickSpeed 0", "random_tick_speed 0",
+                "doDaylightCycle false", "advance_time false", "doWeatherCycle false", "advance_weather false"})
+            Compat.runCommand(server, "gamerule " + r);
+    }
+
+    static void turboOff(MinecraftServer server) {
+        if (!turboActive) return;
+        turboActive = false;
+        for (String r : new String[]{"doMobSpawning true", "spawn_mobs true", "randomTickSpeed 3", "random_tick_speed 3",
+                "doDaylightCycle true", "advance_time true", "doWeatherCycle true", "advance_weather true"})
+            Compat.runCommand(server, "gamerule " + r);
+    }
+
+    static int effectiveBudget() { return turbo ? Math.max(budgetMs, TURBO_MS) : budgetMs; }
+
     private static int tickCount = 0;
 
     @Override
@@ -62,6 +88,14 @@ public class MountainRodMod implements ModInitializer {
                     .then(Commands.literal("medium").executes(c -> size(c.getSource(), 600, 700, "medium")))
                     .then(Commands.literal("large").executes(c -> size(c.getSource(), 1000, 1100, "large")))
                     .then(Commands.literal("huge").executes(c -> size(c.getSource(), 1500, 1500, "huge"))))
+                .then(Commands.literal("style")
+                    .then(Commands.literal("classic").executes(c -> style(c.getSource(), TerrainShape.CLASSIC, "one big wide mountain (the original)")))
+                    .then(Commands.literal("rocky").executes(c -> style(c.getSource(), TerrainShape.ROCKY, "steep, jagged rocky mountain with little grass")))
+                    .then(Commands.literal("chain").executes(c -> style(c.getSource(), TerrainShape.CHAIN, "mountain range: a row of peaks joined by saddles")))
+                    .then(Commands.literal("flanked").executes(c -> style(c.getSource(), TerrainShape.FLANKED, "one tall mountain between shorter ones"))))
+                .then(Commands.literal("turbo")
+                    .then(Commands.literal("on").executes(c -> turbo(c.getSource(), true)))
+                    .then(Commands.literal("off").executes(c -> turbo(c.getSource(), false))))
                 .then(Commands.literal("solid")
                     .then(Commands.literal("on").executes(c -> solid(c.getSource(), true)))
                     .then(Commands.literal("off").executes(c -> solid(c.getSource(), false))))
@@ -122,10 +156,11 @@ public class MountainRodMod implements ModInitializer {
             Path dir = undoDir(server);
             Path file = undoFile(dir, latestUndo(dir) + 1);
             UndoLog log = new UndoLog(file, Compat.dimensionName(level));
-            MountainJob j = new MountainJob(level, player.getUUID(), cx, cz, baseY, H, radius, solid, budgetMs, log);
+            MountainJob j = new MountainJob(level, player.getUUID(), cx, cz, baseY, H, radius, style, solid, effectiveBudget(), log);
+            turboOn(server);
             job = j;
             LOG.info("Mountain started: centre {},{} base {} H {} R {} chunks {} solid {} undo {}", cx, cz, baseY, H, radius, j.totalChunks(), solid, file);
-            Compat.chat(player, "[Mountain " + VERSION + "] Height " + H + ", radius " + radius + ", " + j.totalChunks() + " chunks. "
+            Compat.chat(player, "[Mountain " + VERSION + "] Style " + TerrainShape.STYLE_NAMES[style] + ", height " + H + ", radius " + radius + ", " + j.totalChunks() + " chunks. "
                 + "Original terrain is being saved so /mountain undo works. Stay in this world; you'll be lifted if buried.");
             return null;
         } catch (IOException e) {
@@ -144,6 +179,7 @@ public class MountainRodMod implements ModInitializer {
             LOG.error(j.name() + " failed", t);
             j.close();
             job = null;
+            turboOff(server);
             ServerPlayer p = server.getPlayerList().getPlayer(j.owner);
             if (p != null) Compat.chat(p, "[Mountain] ERROR: " + t + "  (see logs/latest.log, send it to me). Try /mountain undo.");
             return;
@@ -152,6 +188,7 @@ public class MountainRodMod implements ModInitializer {
         if (done) {
             j.close();
             job = null;
+            turboOff(server);
             LOG.info("{} finished: {} blocks in {}s", j.name(), j.placed, (System.currentTimeMillis() - j.startMillis) / 1000);
             if (owner != null) {
                 double[] s = j.finishSpot();
@@ -196,7 +233,8 @@ public class MountainRodMod implements ModInitializer {
             Path dir = undoDir(src.getServer());
             int n = latestUndo(dir);
             if (n < 0) { src.sendFailure(Component.literal("Nothing to undo.")); return 0; }
-            job = new UndoJob(src.getLevel(), p.getUUID(), undoFile(dir, n), budgetMs);
+            job = new UndoJob(src.getLevel(), p.getUUID(), undoFile(dir, n), effectiveBudget());
+            turboOn(src.getServer());
             src.sendSuccess(() -> Component.literal("Undoing the last mountain... (/mountain status to watch, /mountain cancel to pause)"), true);
             return Command.SINGLE_SUCCESS;
         } catch (IOException e) {
@@ -211,6 +249,7 @@ public class MountainRodMod implements ModInitializer {
         if (j == null) { src.sendFailure(Component.literal("Nothing is running.")); return 0; }
         j.close();
         job = null;
+        turboOff(src.getServer());
         src.sendSuccess(() -> Component.literal("Cancelled. Whatever was already done stays. /mountain undo can still restore a cancelled mountain."), true);
         return Command.SINGLE_SUCCESS;
     }
@@ -218,7 +257,7 @@ public class MountainRodMod implements ModInitializer {
     private static int status(CommandSourceStack src) {
         Task j = job;
         String msg = j == null
-            ? "Mountain Rod " + VERSION + ". Idle. Settings: height " + height + ", radius " + radius + ", " + (solid ? "fully solid" : "hollow shell + thick platform") + ", budget " + budgetMs + "ms/tick."
+            ? "Mountain Rod " + VERSION + ". Idle. Settings: style " + TerrainShape.STYLE_NAMES[style] + ", height " + height + ", radius " + radius + ", " + (solid ? "fully solid" : "hollow shell + thick platform") + ", budget " + budgetMs + "ms/tick, turbo " + (turbo ? "on" : "off") + "."
             : String.format("%s: %.1f%%, %,d blocks. %s", j.name(), j.progress() * 100, j.placed, j.details());
         src.sendSuccess(() -> Component.literal(msg), false);
         return Command.SINGLE_SUCCESS;
@@ -227,6 +266,21 @@ public class MountainRodMod implements ModInitializer {
     private static int size(CommandSourceStack src, int h, int r, String name) {
         height = h; radius = r;
         src.sendSuccess(() -> Component.literal("Size " + name + ": height " + h + ", radius " + r + "."), false);
+        return Command.SINGLE_SUCCESS;
+    }
+
+    private static int style(CommandSourceStack src, int st, String what) {
+        style = st;
+        src.sendSuccess(() -> Component.literal("Style " + TerrainShape.STYLE_NAMES[st] + ": " + what + ". Applies to the next mountain you start."), false);
+        return Command.SINGLE_SUCCESS;
+    }
+
+    private static int turbo(CommandSourceStack src, boolean on) {
+        turbo = on;
+        if (!on) turboOff(src.getServer());
+        src.sendSuccess(() -> Component.literal(on
+            ? "Turbo ON (default): while building, mob spawning, random ticks, day and weather are paused and the mod uses " + TURBO_MS + " ms per tick. Everything is switched back when it finishes."
+            : "Turbo OFF: normal game, and your speed setting is used."), false);
         return Command.SINGLE_SUCCESS;
     }
 

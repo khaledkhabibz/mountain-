@@ -91,6 +91,13 @@ final class Compat {
         player.sendSystemMessage(Component.literal(text), true);
     }
 
+    /** Run a command as the server console. Unknown commands / rule names only log an error, they never crash. */
+    static void runCommand(MinecraftServer server, String cmd) {
+        try {
+            server.getCommands().performPrefixedCommand(server.createCommandSourceStack(), cmd);
+        } catch (Throwable ignored) {}
+    }
+
     static void chat(ServerPlayer player, String text) {
         player.sendSystemMessage(Component.literal(text));
     }

@@ -1,4 +1,4 @@
-# Mountain Rod 1.4 (Fabric, Minecraft 26.4)
+# Mountain Rod 1.6 (Fabric, Minecraft 26.4)
 
 Right-click with the **Mountain Rod** and a huge, very wide mountain grows around that spot, a bit every tick:
 pine forests and grass on the lower slopes, rock and dark crags higher up, a snowy pointed peak, side peaks, gullies.
@@ -30,3 +30,22 @@ Most of the time is Minecraft GENERATING the chunks under the mountain. Pre-gene
 Undo restores blocks only, not chest contents or other stored data on replaced blocks.
 Run it in the same dimension. Each new mountain adds a new undo file; `/mountain undo` always undoes the newest one.
 Back up your world before the first big build anyway.
+
+
+## Styles (new in 1.6)
+
+`/mountain style <name>` picks the shape of the NEXT mountain (default `classic`, the original):
+
+- `classic`  one big, very wide mountain with a pointed snowy peak (unchanged from before)
+- `rocky`    steeper, more jagged and almost all rock, snow starts lower, few trees
+- `chain`    a mountain range: about six peaks along one line with saddles between them. The radius is the half-length of the range
+- `flanked`  one tall mountain between two shorter ones, with small foothills
+
+Every style has the same flat grassy build area, looks the same every time and works with `/mountain undo`.
+
+## Turbo / build mode (new in 1.7)
+
+On by default. While a mountain is built (or undone) the mod pauses mob spawning, random ticks, the day cycle and the weather,
+and uses up to 400 ms of every tick, then switches everything back when it finishes or is cancelled.
+`/mountain turbo off` goes back to the normal game (and restores the rules if they were left off after a crash).
+Close other programs, turn Distant Horizons off, and pre-generate with Chunky for the best speed.
