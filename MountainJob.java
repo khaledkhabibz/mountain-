@@ -62,6 +62,7 @@ final class MountainJob extends Task {
     private int forcedUpTo = 0;
     private int waitTicks = 0;
     private int memPause = 0;
+    private int graceTicks = 0;
     private long memPauseTotal = 0;
     private int stalledTicks = 0;
     private long ticksRun = 0;
@@ -94,6 +95,16 @@ final class MountainJob extends Task {
     @Override double progress() { return chunkX.length == 0 ? 1.0 : (chunkIdx + col / 256.0) / chunkX.length; }
     @Override String name() { return "Mountain"; }
 
+    private static double liveFraction() {
+        long used = 0;
+        for (java.lang.management.MemoryPoolMXBean pool : java.lang.management.ManagementFactory.getMemoryPoolMXBeans()) {
+            if (pool.getType() != java.lang.management.MemoryType.HEAP) continue;
+            java.lang.management.MemoryUsage u = pool.getCollectionUsage();
+            if (u != null) used += Math.max(0, u.getUsed());
+        }
+        return used / (double) Runtime.getRuntime().maxMemory();
+    }
+
     @Override
     String details() {
         long ms = Math.max(1, System.currentTimeMillis() - startMillis);
@@ -102,23 +113,26 @@ final class MountainJob extends Task {
         long etaSec = (long) (ms / 1000.0 / p - ms / 1000.0);
         long total = Math.max(1, genNanos + workNanos);
         Runtime rt = Runtime.getRuntime();
-        return String.format("%,.0f blocks/s, waiting for chunk generation %d%% of ticks, paused for memory %d%% of ticks, memory %d/%d MB, %d trees, ETA about %d:%02d",
+        return String.format("%,.0f blocks/s, waiting for chunk generation %d%% of ticks, paused for memory %d%% of ticks, memory in use after cleanup %d%%, %d trees, ETA about %d:%02d",
             rate, stalledTicks * 100L / Math.max(1, ticksRun), memPauseTotal * 100L / Math.max(1, ticksRun),
-            (rt.totalMemory() - rt.freeMemory()) >> 20, rt.maxMemory() >> 20, trees, etaSec / 60, etaSec % 60);
+            (long) (liveFraction() * 100), trees, etaSec / 60, etaSec % 60);
     }
 
     @Override
     boolean tick(MinecraftServer server) throws IOException {
         ticksRun++;
-        // memory guard: if the game is running out of memory, stop building and let it save/unload chunks
-        Runtime rt = Runtime.getRuntime();
-        long used = rt.totalMemory() - rt.freeMemory();
-        if (used > rt.maxMemory() * 0.80 && memPause < 2400) {
+        // memory guard: pause only when the memory that is STILL IN USE after the last garbage collection is nearly full
+        // (plain "used" memory also counts garbage that simply hasn't been cleaned yet, which is not a problem)
+        if (graceTicks > 0) {
+            graceTicks--;
+        } else if (liveFraction() > 0.88) {
             memPause++; memPauseTotal++;
-            if (memPause % 200 == 100) System.gc();
-            return false;
+            if (memPause == 40 || memPause % 400 == 0) System.gc();   // refresh the reading / free garbage
+            if (memPause < 800) return false;
+            memPause = 0; graceTicks = 60;                            // stuck: build a little anyway, then check again
+        } else {
+            memPause = 0;
         }
-        memPause = 0;
         long t0 = System.nanoTime();
         long deadline = t0 + budgetMs * 1_000_000L;
         boolean done = false;
