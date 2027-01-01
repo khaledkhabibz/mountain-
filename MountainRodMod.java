@@ -42,7 +42,7 @@ import java.util.stream.Stream;
 public class MountainRodMod implements ModInitializer {
     static final Logger LOG = LoggerFactory.getLogger("mountain_rod");
     static final String ROD_NAME = "Mountain Rod";
-    static final String VERSION = "1.7.1";
+    static final String VERSION = "1.7.2";
 
     static Task job;
     static int height = 1500, radius = 1500;
@@ -189,6 +189,7 @@ public class MountainRodMod implements ModInitializer {
             j.close();
             job = null;
             turboOff(server);
+            Compat.runCommand(server, "save-all flush");
             LOG.info("{} finished: {} blocks in {}s", j.name(), j.placed, (System.currentTimeMillis() - j.startMillis) / 1000);
             if (owner != null) {
                 double[] s = j.finishSpot();

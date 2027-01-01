@@ -63,6 +63,8 @@ final class MountainJob extends Task {
     private int waitTicks = 0;
     private int memPause = 0;
     private int graceTicks = 0;
+    private long workTicks = 0;
+    private static final int SAVE_EVERY = 150;
     private long memPauseTotal = 0;
     private int stalledTicks = 0;
     private long ticksRun = 0;
@@ -133,6 +135,8 @@ final class MountainJob extends Task {
         } else {
             memPause = 0;
         }
+        // save to disk regularly: keeps the finished part safe if the game crashes, and frees the memory the chunks use
+        if (++workTicks % SAVE_EVERY == 0) Compat.runCommand(server, "save-all flush");
         long t0 = System.nanoTime();
         long deadline = t0 + budgetMs * 1_000_000L;
         boolean done = false;
